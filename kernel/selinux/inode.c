@@ -1,3 +1,4 @@
+#ifdef CONFIG_KSU_SELINUX
 #include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/fs.h>
@@ -91,3 +92,4 @@ struct superblock_security_struct *ksu_selinux_superblock(const struct super_blo
     return selinux_superblock(sb);
 #endif
 }
+#endif

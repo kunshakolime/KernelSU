@@ -80,5 +80,15 @@ bool is_init(const struct cred *cred);
 
 bool is_adbd(const struct cred *cred);
 
+static inline int ksu_selinux_inode_init(void)
+{
+    return 0;
+}
+
+static inline int ksu_selinux_superblock_init(void)
+{
+    return 0;
+}
+
 #endif
 #endif
