@@ -11,6 +11,7 @@
 #include <linux/version.h>
 #include <linux/sched/task_stack.h>
 #include <linux/compat.h>
+#include <linux/workqueue.h>
 
 #include "arch.h"
 #include "klog.h" // IWYU pragma: keep
@@ -141,6 +142,17 @@ static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
 #ifdef CONFIG_KSU_NON_ANDROID
 static pid_t init_global_pid = -1;
 
+static void ksu_android_exit_reset_work_fn(struct work_struct *work)
+{
+    if (READ_ONCE(init_global_pid) != -1)
+        return;
+    ksu_reset_ksud_status();
+    ksu_supercalls_reset();
+    ksu_start_ksud_execve_hook();
+}
+
+static DECLARE_WORK(ksu_android_exit_reset_work, ksu_android_exit_reset_work_fn);
+
 static void ksu_process_exec_handler(void *data, struct task_struct *p, pid_t old_pid, struct linux_binprm *bprm)
 {
     // Set tracepoint flag for init process
@@ -149,7 +161,7 @@ static void ksu_process_exec_handler(void *data, struct task_struct *p, pid_t ol
         pr_info("hook_manager: Android init namespace started (PID %i)\n", p->pid);
         ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);
         ksu_set_task_tracepoint_flag(p);
-        init_global_pid = p->pid;
+        WRITE_ONCE(init_global_pid, p->pid);
     }
 }
 
@@ -159,13 +171,11 @@ static void ksu_process_exit_handler(void *data, struct task_struct *p)
 static void ksu_process_exit_handler(void *data, struct task_struct *p, bool group_dead)
 #endif
 {
-    // Reset hooks on Android shut down
-    if (p->pid == init_global_pid) {
+    // Reset hooks on Android shut down (defer sleeping/jump-label work out of tracepoint context)
+    if (p->pid == READ_ONCE(init_global_pid)) {
         pr_info("hook_manager: Android init namespace dead (PID %i)\n", p->pid);
-        ksu_reset_ksud_status();
-        ksu_supercalls_reset();
-        ksu_start_ksud_execve_hook();
-        init_global_pid = -1;
+        WRITE_ONCE(init_global_pid, -1);
+        schedule_work(&ksu_android_exit_reset_work);
     }
 }
 #endif
@@ -237,6 +247,7 @@ void __exit ksu_syscall_hook_manager_exit(void)
 
     unregister_trace_sched_process_exit(ksu_process_exit_handler, NULL);
     tracepoint_synchronize_unregister();
+    cancel_work_sync(&ksu_android_exit_reset_work);
     pr_info("hook_manager: sched_process_exit tracepoint unregistered\n");
 #endif
 
